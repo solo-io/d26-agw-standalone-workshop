@@ -1,0 +1,558 @@
+{
+  "realm": "d26",
+  "enabled": true,
+  "sslRequired": "none",
+  "loginWithEmailAllowed": true,
+  "accessTokenLifespan": 900,
+  "groups": [
+    {
+      "name": "3b6f2c1e-9d4a-4c7b-8e21-5a0f6d9c4e17"
+    },
+    {
+      "name": "7c2e9a40-1f5b-4d8e-a6c3-2b9e0f4d7a61"
+    },
+    {
+      "name": "e41d8b29-6a7c-4f03-9b5e-8d2c1a7f0e93"
+    }
+  ],
+  "users": [
+    {
+      "username": "priya",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "priya@d26.example",
+      "firstName": "Priya",
+      "lastName": "Developer",
+      "attributes": {
+        "business_unit": [
+          "streaming-platform"
+        ],
+        "team": [
+          "player-apps"
+        ],
+        "cost_center": [
+          "CC-5110"
+        ],
+        "use_case": [
+          "coding-assistant"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "priya",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "marcus",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "marcus@d26.example",
+      "firstName": "Marcus",
+      "lastName": "Developer",
+      "attributes": {
+        "business_unit": [
+          "streaming-platform"
+        ],
+        "team": [
+          "recommendations"
+        ],
+        "cost_center": [
+          "CC-5120"
+        ],
+        "use_case": [
+          "coding-assistant"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "marcus",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "alice",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "alice@d26.example",
+      "firstName": "Alice",
+      "lastName": "Care",
+      "attributes": {
+        "business_unit": [
+          "customer-care"
+        ],
+        "team": [
+          "care-tier2"
+        ],
+        "cost_center": [
+          "CC-4410"
+        ],
+        "use_case": [
+          "ticket-triage"
+        ],
+        "data_class": [
+          "regulated"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "alice",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/3b6f2c1e-9d4a-4c7b-8e21-5a0f6d9c4e17"
+      ]
+    },
+    {
+      "username": "dave",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "dave@d26.example",
+      "firstName": "Dave",
+      "lastName": "Contractor",
+      "attributes": {
+        "business_unit": [
+          "customer-care"
+        ],
+        "team": [
+          "contractors"
+        ],
+        "cost_center": [
+          "CC-4490"
+        ],
+        "use_case": [
+          "ticket-triage"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "dave",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/7c2e9a40-1f5b-4d8e-a6c3-2b9e0f4d7a61"
+      ]
+    },
+    {
+      "username": "nina",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "nina@d26.example",
+      "firstName": "Nina",
+      "lastName": "Exec-Support",
+      "attributes": {
+        "business_unit": [
+          "customer-care"
+        ],
+        "team": [
+          "exec-support"
+        ],
+        "cost_center": [
+          "CC-4420"
+        ],
+        "use_case": [
+          "exec-escalations"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "nina",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/e41d8b29-6a7c-4f03-9b5e-8d2c1a7f0e93"
+      ]
+    },
+    {
+      "id": "ca5e0a9e-7c0d-4e11-9a6b-000000000001",
+      "username": "service-account-care-agent",
+      "enabled": true,
+      "serviceAccountClientId": "care-agent"
+    }
+  ],
+  "clientScopes": [
+    {
+      "name": "basic",
+      "description": "OpenID Connect scope for add all basic claims to the token",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "sub",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "config": {
+            "introspection.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "auth_time",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usersessionmodel-note-mapper",
+          "config": {
+            "user.session.note": "AUTH_TIME",
+            "introspection.token.claim": "true",
+            "claim.name": "auth_time",
+            "jsonType.label": "long",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "ai-identity",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "username",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "username",
+            "claim.name": "preferred_username",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "data_class",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "data_class",
+            "claim.name": "extn\\.dataClass",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "business_unit",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "business_unit",
+            "claim.name": "extn\\.businessUnit",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "team",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "team",
+            "claim.name": "extn\\.team",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "cost_center",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "cost_center",
+            "claim.name": "extn\\.costCenter",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "use_case",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "use_case",
+            "claim.name": "extn\\.useCase",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "oid",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-property-mapper",
+          "config": {
+            "user.attribute": "id",
+            "claim.name": "oid",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "claude-code",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": [
+        "http://localhost:*"
+      ],
+      "webOrigins": [
+        "+"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "defaultClientScopes": [
+        "basic",
+        "profile",
+        "email",
+        "roles",
+        "web-origins",
+        "acr",
+        "ai-identity"
+      ],
+      "protocolMappers": [
+        {
+          "name": "ai-gateway-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "ai-gateway",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "codex",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "attributes": {
+        "access.token.lifespan": "3600"
+      },
+      "defaultClientScopes": [
+        "basic",
+        "profile",
+        "email",
+        "roles",
+        "web-origins",
+        "acr",
+        "ai-identity"
+      ],
+      "protocolMappers": [
+        {
+          "name": "ai-gateway-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "ai-gateway",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "d26-assist",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "d26-assist-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": [
+        "basic",
+        "profile",
+        "email",
+        "roles",
+        "web-origins",
+        "acr",
+        "ai-identity"
+      ],
+      "protocolMappers": [
+        {
+          "name": "ai-gateway-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "ai-gateway",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "care-agent",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "care-agent-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": [
+        "basic",
+        "profile",
+        "email",
+        "roles",
+        "web-origins",
+        "acr",
+        "ai-identity"
+      ],
+      "protocolMappers": [
+        {
+          "name": "ai-gateway-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "ai-gateway",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "ticketing-mcp-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "ticketing-mcp",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "may-act",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "may_act",
+            "claim.value": "{\"sub\":\"ca5e0a9e-7c0d-4e11-9a6b-000000000001\",\"iss\":\"http://keycloak.keycloak.svc.cluster.local:8080/realms/d26\"}",
+            "jsonType.label": "JSON",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "billing-agent",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "billing-agent-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": [
+        "basic",
+        "profile",
+        "email",
+        "roles",
+        "web-origins",
+        "acr",
+        "ai-identity"
+      ],
+      "protocolMappers": [
+        {
+          "name": "ai-gateway-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "ai-gateway",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "other-service",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "other-service-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": [
+        "basic",
+        "profile",
+        "email",
+        "roles",
+        "web-origins",
+        "acr",
+        "ai-identity"
+      ],
+      "protocolMappers": [
+        {
+          "name": "other-service-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "other-service",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "ticketing-mcp",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "ticketing-mcp-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false
+    },
+    {
+      "clientId": "agw-client",
+      "enabled": true,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "agw-client-secret",
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false
+    }
+  ]
+}

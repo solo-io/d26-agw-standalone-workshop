@@ -1,0 +1,268 @@
+# Labs 4.2 and 4.4: D26's external decision service. OPA behind a fault switch. Workshop fixture: OPA is the real
+# open-source engine; the fault proxy is sample code that lets the lab break the service on cue.
+#
+#   kubectl apply -f lib/decision-service/decision-service.yaml
+#
+#   gateway --gRPC ext_authz--> fault proxy :9000 --> OPA :9191 (envoy_ext_authz_grpc)
+#
+# ConfigMap decision-service-control, key "fault": none | sleep | error | malformed
+# ConfigMap decision-service-policy, key "policy.rego": the Rego policy
+# The proxy polls both through the Kubernetes API every 500 ms. A changed Rego is loaded into OPA with
+# PUT /v1/policies/agw, so a policy edit takes effect without a pod restart and without the kubelet's
+# ConfigMap volume sync delay.
+#
+# The fault-proxy container installs grpcio from PyPI when it starts, so the first rollout (and every new
+# pod) takes about 30-60 s and needs internet access. In production, bake the dependency into an image.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: decision-service
+  namespace: agentgateway-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: decision-service
+  namespace: agentgateway-system
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["decision-service-control", "decision-service-policy"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: decision-service
+  namespace: agentgateway-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: decision-service
+subjects:
+  - kind: ServiceAccount
+    name: decision-service
+    namespace: agentgateway-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: decision-service-control
+  namespace: agentgateway-system
+data:
+  fault: none
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: decision-service-policy
+  namespace: agentgateway-system
+data:
+  policy.rego: |
+    package agw.authz
+
+    import rego.v1
+
+    # The gateway verifies the JWT before it calls this service and passes the
+    # verified claims in the check request's metadata. The policy reads them from
+    # there: the caller's own Authorization header is not part of the check.
+    claims := input.attributes.metadataContext.filterMetadata["envoy.filters.http.jwt_authn"].jwt_payload
+
+    http := input.attributes.request.http
+
+    # D26 Assist may call the guarded model route; nothing else may.
+    allowed_apps := {"d26-assist"}
+
+    default allow := false
+
+    allow if {
+        startswith(http.path, "/fc")
+        claims.azp in allowed_apps
+    }
+
+    default reason := "no rule allows this request"
+
+    reason := sprintf("application %q is not in %v", [claims.azp, sort(allowed_apps)]) if startswith(http.path, "/fc")
+
+    default decision := {
+        "allowed": false,
+        "http_status": 403,
+        "headers": {"x-opa-reason": "no rule allows this request"},
+        "body": "no rule allows this request",
+    }
+
+    decision := {"allowed": true} if allow
+
+    decision := {
+        "allowed": false,
+        "http_status": 403,
+        "headers": {"x-opa-reason": reason},
+        "body": reason,
+    } if not allow
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: decision-service-proxy
+  namespace: agentgateway-system
+data:
+  proxy.py: |
+    # Fault proxy in front of OPA's ext_authz gRPC port. It forwards every call to OPA
+    # as raw bytes (no protobuf classes needed) and injects the fault named in the
+    # ConfigMap decision-service-control, key "fault":
+    #   none       forward to OPA
+    #   sleep      hold the call for SLEEP_SECONDS (default 5), then forward
+    #   error      answer gRPC UNAVAILABLE
+    #   malformed  answer 200 OK with a body that is not a protobuf message
+    # It also copies the Rego from ConfigMap decision-service-policy into OPA.
+    import json, os, ssl, threading, time, urllib.request
+    from concurrent import futures
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import grpc
+
+    OPA_GRPC = os.environ.get("OPA_GRPC", "127.0.0.1:9191")
+    OPA_REST = os.environ.get("OPA_REST", "http://127.0.0.1:8181")
+    SLEEP_SECONDS = float(os.environ.get("SLEEP_SECONDS", "5"))
+    POLL_SECONDS = float(os.environ.get("POLL_SECONDS", "0.5"))
+    NS = open("/var/run/secrets/kubernetes.io/serviceaccount/namespace").read().strip()
+    TOKEN_FILE = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+    CA_FILE = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+
+    VALID_FAULTS = ("none", "sleep", "error", "malformed")
+    state = {"fault": "none", "rego": None, "ready": False}
+
+    def get_configmap(name):
+        req = urllib.request.Request(
+            f"https://kubernetes.default.svc/api/v1/namespaces/{NS}/configmaps/{name}",
+            headers={"Authorization": "Bearer " + open(TOKEN_FILE).read().strip()})
+        ctx = ssl.create_default_context(cafile=CA_FILE)
+        return json.load(urllib.request.urlopen(req, timeout=3, context=ctx)).get("data", {})
+
+    def load_rego(rego):
+        req = urllib.request.Request(OPA_REST + "/v1/policies/agw", data=rego.encode(), method="PUT")
+        urllib.request.urlopen(req, timeout=3).read()
+
+    def poll():
+        while True:
+            try:
+                fault = get_configmap("decision-service-control").get("fault", "none").strip()
+                if fault not in VALID_FAULTS:
+                    if fault != state.get("rejected"):
+                        print(json.dumps({"event": "invalid-fault", "value": fault, "keeping": state["fault"]}), flush=True)
+                        state["rejected"] = fault
+                elif fault != state["fault"]:
+                    print(json.dumps({"event": "fault", "value": fault}), flush=True)
+                    state["fault"] = fault
+                    state["rejected"] = None
+                rego = get_configmap("decision-service-policy").get("policy.rego", "")
+                if rego != state["rego"]:
+                    load_rego(rego)
+                    state["rego"] = rego
+                    state["ready"] = True
+                    print(json.dumps({"event": "policy-loaded", "bytes": len(rego)}), flush=True)
+            except Exception as e:
+                print(json.dumps({"event": "poll-error", "error": str(e)}), flush=True)
+            time.sleep(POLL_SECONDS)
+
+    upstream = grpc.insecure_channel(OPA_GRPC)
+
+    class Proxy(grpc.GenericRpcHandler):
+        def service(self, details):
+            method = details.method
+            def handle(request, context):
+                fault = state["fault"]
+                print(json.dumps({"event": "check", "method": method, "fault": fault}), flush=True)
+                if fault == "error":
+                    context.abort(grpc.StatusCode.UNAVAILABLE, "injected fault: error")
+                if fault == "sleep":
+                    time.sleep(SLEEP_SECONDS)
+                if fault == "malformed":
+                    return b"\xff\xff\xff\xff this is not a protobuf message"
+                return upstream.unary_unary(method)(request, timeout=10)
+            return grpc.unary_unary_rpc_method_handler(handle)
+
+    class Health(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            # GET /fault answers with the fault the proxy is applying right now.
+            body = state["fault"].encode() if self.path == "/fault" else b""
+            self.send_response(200 if state["ready"] else 503)
+            self.send_header("content-length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+    threading.Thread(target=poll, daemon=True).start()
+    threading.Thread(target=ThreadingHTTPServer(("0.0.0.0", 8080), Health).serve_forever, daemon=True).start()
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=32), handlers=[Proxy()])
+    server.add_insecure_port("0.0.0.0:9000")
+    server.start()
+    server.wait_for_termination()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decision-service
+  namespace: agentgateway-system
+  labels:
+    app: decision-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: decision-service
+  template:
+    metadata:
+      labels:
+        app: decision-service
+    spec:
+      serviceAccountName: decision-service
+      containers:
+        - name: opa
+          image: openpolicyagent/opa:1.21.2-envoy-static
+          args:
+            - run
+            - --server
+            - --addr=127.0.0.1:8181
+            - --set=plugins.envoy_ext_authz_grpc.addr=127.0.0.1:9191
+            - --set=plugins.envoy_ext_authz_grpc.path=agw/authz/decision
+            - --set=decision_logs.console=true
+            - --log-level=info
+            - --skip-version-check
+        - name: fault-proxy
+          image: python:3.12-alpine
+          command: ["/bin/sh", "-c"]
+          args:
+            - pip install --no-cache-dir --quiet grpcio==1.76.0 && exec python3 -u /app/proxy.py
+          ports:
+            - containerPort: 9000
+              name: grpc
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            periodSeconds: 2
+            failureThreshold: 3
+          volumeMounts:
+            - name: proxy
+              mountPath: /app
+      volumes:
+        - name: proxy
+          configMap:
+            name: decision-service-proxy
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: decision-service
+  namespace: agentgateway-system
+  labels:
+    app: decision-service
+spec:
+  selector:
+    app: decision-service
+  ports:
+    - name: grpc
+      port: 9000
+      targetPort: 9000
+      protocol: TCP
+      appProtocol: kubernetes.io/h2c

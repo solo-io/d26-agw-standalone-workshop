@@ -1,0 +1,22 @@
+# The sample tool systems for labs 3.1 to 3.7: namespace d26-mcp, ConfigMap mcp-server (from
+# mcp_server.py) and the ticketing, crm and billing MCP servers (systems.yaml). Every lab in
+# labs/3-tool-traffic/ applies this first and deletes it in its Cleanup:
+#
+#     kubectl apply -k lib/mcp-systems/
+#     kubectl delete -k lib/mcp-systems/ --ignore-not-found
+#
+# The gateway configuration that reaches these servers (MCP targets and policies, written with the
+# runtime configuration API) is not part of it: each lab writes its own.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - systems.yaml
+configMapGenerator:
+  - name: mcp-server
+    namespace: d26-mcp
+    files:
+      - mcp_server.py
+generatorOptions:
+  # a fixed name, so Deployments outside this kustomization (unknown, email, crm-secure; labs 3.1,
+  # 3.4 and 3.5) can mount it
+  disableNameSuffixHash: true

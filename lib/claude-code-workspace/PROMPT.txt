@@ -1,0 +1,23 @@
+<task>
+Make the channel lookup in channels.py safe for the care assistant, then prove it with tests.
+</task>
+
+<context>
+The care UI calls channel_number() with whatever the subscriber typed and shows the answer in an HTML card. Today "espn", "  ESPN " or an unknown channel crashes with a KeyError. A teammate drafted these helpers; reuse what is right and fix what is not:
+
+<code lang="python">
+def normalize(name: str) -> str:
+    # "  sports   plus " -> "Sports Plus"
+    return " ".join(name.split()).title()
+
+def render_card(name: str, number: int) -> str:
+    return f'<div class="channel"><b>{name}</b> is on {number}</div>'
+</code>
+</context>
+
+<requirements>
+- channel_number("espn"), channel_number("  ESPN ") and channel_number("sports plus") return the right number
+- an unknown channel raises a clear ValueError, not a KeyError
+- render_card escapes HTML, so the name "<script>alert(1)</script>" shows as text
+- add test_channels.py and run it with python3 -m unittest -v
+</requirements>

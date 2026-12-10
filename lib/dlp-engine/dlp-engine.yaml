@@ -1,0 +1,98 @@
+# Lab 4.2: D26's external DLP engine. A stub that speaks the Guardrail Webhook API. Workshop fixture:
+# synthetic rules only, no real customer data and no real DLP product.
+#
+#   kubectl apply -f lib/dlp-engine/dlp-engine.yaml
+#
+#   POST /request  call-detail text ("call minutes") -> reject, HTTP 403, reason "cpni"
+#                  ACME-<9 digits>                   -> mask to [ACCOUNT], reason "account-id"
+#                  anything else                     -> pass, reason "clean"
+#   GET  /hits     how many times /request was called
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dlp-engine
+  namespace: agentgateway-system
+data:
+  server.py: |
+    import json, re
+    from collections import Counter
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    hits = Counter()
+    ACCT = re.compile(r"ACME-\d{9}")
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *a):
+            pass
+        def send(self, code, body):
+            data = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        def do_GET(self):
+            if self.path == "/hits":
+                return self.send(200, hits)
+            self.send(404, {})
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers.get("content-length", 0)))
+            body = json.loads(raw or b"{}")
+            hits[self.path] += 1
+            if self.path == "/request":
+                msgs = body["body"]["messages"]
+                text = " ".join(m.get("content", "") for m in msgs)
+                if "call minutes" in text:
+                    return self.send(200, {"action": {"body": "Blocked by the D26 DLP engine: call detail is CPNI", "status_code": 403, "reason": "cpni"}})
+                if ACCT.search(text):
+                    for m in msgs:
+                        m["content"] = ACCT.sub("[ACCOUNT]", m.get("content", ""))
+                    return self.send(200, {"action": {"body": {"messages": msgs}, "reason": "account-id"}})
+            return self.send(200, {"action": {"reason": "clean"}})
+
+    ThreadingHTTPServer(("", 8000), H).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dlp-engine
+  namespace: agentgateway-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dlp-engine
+  template:
+    metadata:
+      labels:
+        app: dlp-engine
+    spec:
+      containers:
+        - name: server
+          image: python:3.12-alpine
+          command: ["python", "-u", "/app/server.py"]
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            tcpSocket:
+              port: 8000
+          volumeMounts:
+            - name: app
+              mountPath: /app
+      volumes:
+        - name: app
+          configMap:
+            name: dlp-engine
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dlp-engine
+  namespace: agentgateway-system
+spec:
+  selector:
+    app: dlp-engine
+  ports:
+    - port: 8000
+      targetPort: 8000

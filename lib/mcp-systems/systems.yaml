@@ -1,0 +1,125 @@
+# The sample tool systems: the MCP servers D26 agents reach, all in namespace d26-mcp. Applied
+# by every lab in labs/3-tool-traffic/ through kustomization.yaml (kubectl apply -k lib/mcp-systems/),
+# which also creates ConfigMap mcp-server from mcp_server.py. Sample code: each system is the same stdlib script
+# with a different SYSTEM and TOOLS.
+#
+#   ticketing   ticket_read, ticket_create
+#   crm         customer_lookup
+#   billing     invoice_read
+#
+# The gateway reaches a server only through an MCP target that a lab writes with the runtime
+# configuration API (mcp.target, endpoint /<name>/mcp, host http://<system>.d26-mcp.svc.cluster.local:8080/mcp).
+# The label example.com/mcp=system marks the three systems the approved list of labs 3.1 and 3.2
+# covers; the standalone gateway does not discover Services by label.
+#
+# terminationGracePeriodSeconds is short because the script ignores SIGTERM as PID 1: it keeps
+# rollouts and namespace deletion fast.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: d26-mcp
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ticketing
+  namespace: d26-mcp
+spec:
+  selector:
+    matchLabels: {app: ticketing}
+  template:
+    metadata:
+      labels: {app: ticketing}
+    spec:
+      terminationGracePeriodSeconds: 2
+      containers:
+        - name: mcp
+          image: python:3.12-slim
+          command: ["python", "/app/mcp_server.py"]
+          env:
+            - {name: SYSTEM, value: ticketing}
+            - {name: TOOLS, value: "ticket_read,ticket_create"}
+          ports: [{containerPort: 8000}]
+          readinessProbe: {tcpSocket: {port: 8000}, periodSeconds: 2}
+          volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: mcp-server}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ticketing
+  namespace: d26-mcp
+  labels: {example.com/mcp: system}
+spec:
+  selector: {app: ticketing}
+  ports: [{port: 8080, targetPort: 8000, appProtocol: agentgateway.dev/mcp}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: crm
+  namespace: d26-mcp
+spec:
+  selector:
+    matchLabels: {app: crm}
+  template:
+    metadata:
+      labels: {app: crm}
+    spec:
+      terminationGracePeriodSeconds: 2
+      containers:
+        - name: mcp
+          image: python:3.12-slim
+          command: ["python", "/app/mcp_server.py"]
+          env:
+            - {name: SYSTEM, value: crm}
+            - {name: TOOLS, value: "customer_lookup"}
+          ports: [{containerPort: 8000}]
+          readinessProbe: {tcpSocket: {port: 8000}, periodSeconds: 2}
+          volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: mcp-server}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: crm
+  namespace: d26-mcp
+  labels: {example.com/mcp: system}
+spec:
+  selector: {app: crm}
+  ports: [{port: 8080, targetPort: 8000, appProtocol: agentgateway.dev/mcp}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: billing
+  namespace: d26-mcp
+spec:
+  selector:
+    matchLabels: {app: billing}
+  template:
+    metadata:
+      labels: {app: billing}
+    spec:
+      terminationGracePeriodSeconds: 2
+      containers:
+        - name: mcp
+          image: python:3.12-slim
+          command: ["python", "/app/mcp_server.py"]
+          env:
+            - {name: SYSTEM, value: billing}
+            - {name: TOOLS, value: "invoice_read"}
+          ports: [{containerPort: 8000}]
+          readinessProbe: {tcpSocket: {port: 8000}, periodSeconds: 2}
+          volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: mcp-server}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: billing
+  namespace: d26-mcp
+  labels: {example.com/mcp: system}
+spec:
+  selector: {app: billing}
+  ports: [{port: 8080, targetPort: 8000, appProtocol: agentgateway.dev/mcp}]

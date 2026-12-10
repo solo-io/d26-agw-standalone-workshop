@@ -1,0 +1,201 @@
+# Content router for virtualModel.callout: asks the OpenAI Decisions API which model tier a request
+# needs. Custom code (the classifier is customer-supplied); the gateway feature is the callout.
+#
+#   kubectl apply -k lib/content-router/
+#
+# The router holds no OpenAI key. It asks the Decisions API through the gateway
+# (http://enterprise-agentgateway-standalone.agentgateway-system.svc.cluster.local/v1/decisions, model
+# router-decisions) with its own Keycloak token: client credentials of the d26-assist client, the
+# only application that calls the auto model. The gateway checks, logs and costs each classification as
+# that application. The gateway sends the router the caller's user name (x-d26-user) for its log.
+#
+# POST /route  body {"messages": [...]}  ->  {"target": "economy|mid|high", ...decision fields}
+#   - Classifies the last user message with one Decisions API "choice" question.
+#   - Confidence gate: the tier is trusted only when confidence >= 0.5 and it leads the runner-up by
+#     >= 0.2; otherwise the request goes to the fallback tier, mid.
+#   - A non-empty x-d26-override header wins over the classifier. The gateway builds that header
+#     from the verified token, so a caller cannot set it.
+#   - A Decisions API failure, a Keycloak failure, or the gateway refusing the call (401/403) answers
+#     502, so the gateway fails closed (503 virtual_model_callout_failed).
+#   - Logs one JSON decision line per request. Never the prompt.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: router-client
+  namespace: d26-router
+type: Opaque
+stringData:
+  # test realm only: the router's Keycloak client credentials
+  client-id: d26-assist
+  client-secret: d26-assist-secret
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: router
+  namespace: d26-router
+data:
+  profile.json: |
+    {
+      "decisionsModel": "router-decisions",
+      "decisionsUrl": "http://enterprise-agentgateway-standalone.agentgateway-system.svc.cluster.local/v1/decisions",
+      "tokenUrl": "http://keycloak.keycloak.svc.cluster.local:8080/realms/d26/protocol/openid-connect/token",
+      "timeoutS": 5,
+      "maxPromptChars": 20000,
+      "minConfidence": 0.5,
+      "minMargin": 0.2,
+      "fallbackTier": "mid",
+      "overrideTier": "high",
+      "question": {
+        "type": "choice",
+        "name": "tier",
+        "instructions": "A D26 application or AI agent sent this request to a language model. Choose the least expensive model tier that can answer it correctly.",
+        "choices": [
+          {"value": "economy", "description": "A lookup, a short factual answer, or a mechanical rewrite with one obvious result. Examples: which channel carries a network, what a plan includes, a due date, reformat or translate a short message, extract a field, classify a ticket."},
+          {"value": "mid", "description": "Routine work in one area that a competent agent finishes quickly. Examples: summarize a customer's case history, draft a reply that applies a stated policy, compare two plans for a customer, write a SQL query or a small code change."},
+          {"value": "high", "description": "Work that needs several reasoning steps or weighs evidence, even when the request is short. Examples: root cause analysis from device or network logs, reconciling a billing dispute across several records, a rollout or design decision with risks, a subtle bug or data migration that must preserve exact values."}
+        ]
+      }
+    }
+  server.py: |
+    import http.client, json, os, threading, time, urllib.parse, urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    PROFILE = json.load(open("/app/profile.json"))
+    URL = urllib.parse.urlsplit(PROFILE["decisionsUrl"])  # the gateway, never api.openai.com
+    TOKEN = {"value": None, "expires": 0.0}
+    TOKEN_LOCK = threading.Lock()
+
+    def router_token():
+        """The router's own Keycloak token (client credentials), cached until shortly before it expires."""
+        with TOKEN_LOCK:
+            if TOKEN["value"] and time.time() < TOKEN["expires"] - 30:
+                return TOKEN["value"]
+            form = urllib.parse.urlencode({"grant_type": "client_credentials",
+                                           "client_id": os.environ["CLIENT_ID"],
+                                           "client_secret": os.environ["CLIENT_SECRET"]}).encode()
+            with urllib.request.urlopen(PROFILE["tokenUrl"], form, timeout=PROFILE["timeoutS"]) as r:
+                tok = json.load(r)
+            TOKEN["value"], TOKEN["expires"] = tok["access_token"], time.time() + tok.get("expires_in", 60)
+            return TOKEN["value"]
+
+    def last_user_text(body):
+        for m in reversed(body.get("messages") or []):
+            if m.get("role") == "user":
+                c = m.get("content", "")
+                if isinstance(c, list):
+                    c = " ".join(p.get("text", "") for p in c if isinstance(p, dict))
+                return c.strip()
+        return ""
+
+    def ask_decisions(text):
+        """One Decisions API call through the gateway, as the router's own client."""
+        body = json.dumps({"model": PROFILE["decisionsModel"], "input": text[: PROFILE["maxPromptChars"]],
+                           "questions": [PROFILE["question"]]})
+        headers = {"Authorization": "Bearer " + router_token(), "Content-Type": "application/json"}
+        conn = http.client.HTTPConnection(URL.hostname, URL.port or 80, timeout=PROFILE["timeoutS"])
+        try:
+            conn.request("POST", URL.path, body, headers)
+            resp = conn.getresponse()
+            data = resp.read()
+        finally:
+            conn.close()
+        if resp.status != 200:
+            raise RuntimeError("decisions api %d: %s" % (resp.status, data[:200].decode(errors="replace")))
+        payload = json.loads(data)
+        answer = payload["answers"][0]
+        probs = {p["value"]: p["probability"] for p in answer["probabilities"]}
+        return answer["choice"], probs, answer["confidence"], (payload.get("usage") or {}).get("input_tokens")
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *a): pass
+        def reply(self, code, obj):
+            data = json.dumps(obj).encode()
+            self.send_response(code); self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data))); self.end_headers(); self.wfile.write(data)
+
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers.get("content-length", 0)))
+            if self.path != "/route":
+                return self.reply(404, {"error": "not found"})
+            user = self.headers.get("x-d26-user")
+            rule = (self.headers.get("x-d26-override") or "").strip()
+            try:
+                text = last_user_text(json.loads(raw))
+            except Exception:
+                return self.reply(400, {"error": "body is not an OpenAI-style JSON request"})
+            t0 = time.time()
+            try:
+                choice, probs, confidence, tokens = ask_decisions(text)
+            except Exception as err:
+                print(json.dumps({"event": "decision_error", "user": user, "error": str(err)[:200]}), flush=True)
+                return self.reply(502, {"error": "classifier unavailable"})
+            ranked = sorted(probs.values(), reverse=True)
+            margin = round(ranked[0] - (ranked[1] if len(ranked) > 1 else 0.0), 4)
+            if confidence < PROFILE["minConfidence"] or margin < PROFILE["minMargin"]:
+                tier, reason = PROFILE["fallbackTier"], "low confidence: fallback tier %s" % PROFILE["fallbackTier"]
+            else:
+                tier, reason = choice, "classified: %s" % choice
+            target = tier
+            if rule:
+                target, reason = PROFILE["overrideTier"], "override: group %s" % rule
+            out = {"target": target, "classified": choice, "tier": tier, "probabilities": probs,
+                   "confidence": confidence, "margin": margin, "reason": reason, "override": bool(rule),
+                   "decision_ms": round((time.time() - t0) * 1000), "decision_input_tokens": tokens}
+            print(json.dumps(dict(event="decision", user=user, **out)), flush=True)
+            self.reply(200, out)
+
+    ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: router
+  namespace: d26-router
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: router
+  template:
+    metadata:
+      labels:
+        app: router
+      annotations:
+        workshop/profile-rev: "3"
+    spec:
+      containers:
+      - name: router
+        image: python:3.12-alpine
+        command: [python3, -u, /app/server.py]
+        env:
+        - name: CLIENT_ID
+          valueFrom: {secretKeyRef: {name: router-client, key: client-id}}
+        - name: CLIENT_SECRET
+          valueFrom: {secretKeyRef: {name: router-client, key: client-secret}}
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          tcpSocket:
+            port: 8080
+          periodSeconds: 3
+        volumeMounts:
+        - name: app
+          mountPath: /app
+      volumes:
+      - name: app
+        configMap:
+          name: router
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: router
+  namespace: d26-router
+spec:
+  selector:
+    app: router
+  ports:
+  - port: 8080
+    targetPort: 8080

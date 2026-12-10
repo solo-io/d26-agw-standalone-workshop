@@ -1,0 +1,26 @@
+# Apply the whole Keycloak stack (namespace, realm ConfigMap, Deployment,
+# Service) in one shot:
+#
+#     kubectl apply -k lib/keycloak/
+#
+# The realm ConfigMap is generated from d26-realm.json, so that file
+# stays the single source of truth. Kustomize adds a content hash to the
+# ConfigMap name, so editing the realm rolls Keycloak forward on the next apply.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: keycloak
+
+resources:
+  - namespace.yaml
+  - keycloak-deployment.yaml
+
+configMapGenerator:
+  - name: keycloak-realm
+    files:
+      # The key is d26.json, not d26-realm.json. Keycloak 26 has
+      # a bug (keycloak/keycloak#36284) where an --import-realm file matching
+      # `*-realm.json` imports the realm but then crashes the server with
+      # "Session not bound to a realm". Only the key name matters to Keycloak,
+      # so the source file keeps its descriptive name.
+      - d26.json=d26-realm.json

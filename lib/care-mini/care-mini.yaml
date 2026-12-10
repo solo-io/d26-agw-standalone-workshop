@@ -1,0 +1,68 @@
+# care-mini (Lab 2.3): a model with a small context window, to show what happens when a request is swapped to it.
+# care-mini is an in-cluster, OpenAI-compatible test model (workshop fixture, not a product) with a
+# context window of 4,000 tokens (counted here as 4 characters per token). It never truncates:
+#   - a request that fits gets one line back: how many characters it received and their SHA-256,
+#     so you can prove the gateway delivered the prompt unchanged;
+#   - a request that does not fit gets the provider-style error 400 context_length_exceeded.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: care-mini
+  namespace: agentgateway-system
+data:
+  server.py: |
+    import hashlib, json, time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    LIMIT_TOKENS = 4000
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *a): pass
+        def reply(self, code, obj):
+            data = json.dumps(obj).encode()
+            self.send_response(code); self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        def do_POST(self):
+            req = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+            text = "".join(m.get("content", "") if isinstance(m.get("content"), str) else json.dumps(m.get("content"))
+                           for m in req.get("messages", []))
+            tokens = (len(text) + 3) // 4
+            if tokens > LIMIT_TOKENS:
+                return self.reply(400, {"error": {"type": "invalid_request_error", "code": "context_length_exceeded",
+                    "message": f"This model's maximum context length is {LIMIT_TOKENS} tokens. "
+                               f"Your messages resulted in {tokens} tokens."}})
+            digest = hashlib.sha256(text.encode()).hexdigest()[:16]
+            self.reply(200, {"id": "care-mini", "object": "chat.completion", "created": int(time.time()),
+                "model": "care-mini", "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": f"received {len(text)} characters, sha256 {digest}"}}],
+                "usage": {"prompt_tokens": tokens, "completion_tokens": 8, "total_tokens": tokens + 8}})
+    ThreadingHTTPServer(("0.0.0.0", 8000), H).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: care-mini
+  namespace: agentgateway-system
+spec:
+  selector:
+    matchLabels: {app: care-mini}
+  template:
+    metadata:
+      labels: {app: care-mini}
+    spec:
+      containers:
+        - name: model
+          image: python:3.12-alpine
+          command: [python3, -u, /app/server.py]
+          ports: [{containerPort: 8000}]
+          readinessProbe: {tcpSocket: {port: 8000}, periodSeconds: 2}
+          volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: care-mini}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: care-mini
+  namespace: agentgateway-system
+spec:
+  selector: {app: care-mini}
+  ports: [{port: 8000, targetPort: 8000}]

@@ -1,0 +1,9 @@
+# The content router for lab 2.1 (namespace, profile and code ConfigMap, Deployment, Service):
+#
+#     kubectl apply -k lib/content-router/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - router.yaml

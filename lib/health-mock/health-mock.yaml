@@ -1,0 +1,95 @@
+# An OpenAI-compatible mock provider for the provider-health lab (Lab 2.4). Workshop fixture only.
+#
+#   kubectl apply -f lib/health-mock/health-mock.yaml
+#
+# POST /v1/chat/completions   200 chat.completion "served by <name>" (mode ok), 500 (fail), or a slow
+#                             200 after DELAY seconds (slow)
+# POST /admin {"mode": "ok"|"fail"|"slow", "delay": 8, "reset": true}   switch behaviour on cue;
+#                             reset sets calls back to 0
+# GET  /admin                 {"name", "mode", "delay", "calls"}: calls is the request count since start or reset
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: health-mock
+  namespace: agentgateway-system
+data:
+  server.py: |
+    import json, os, threading, time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    NAME = os.environ.get("NAME", "provider")
+    STATE = {"mode": "ok", "delay": 8.0, "calls": 0}
+    LOCK = threading.Lock()
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *a): pass
+        def reply(self, code, obj):
+            data = json.dumps(obj).encode()
+            self.send_response(code); self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        def body(self):
+            n = int(self.headers.get("content-length", 0))
+            return json.loads(self.rfile.read(n) or b"{}")
+        def do_GET(self):
+            if self.path == "/admin":
+                return self.reply(200, dict(name=NAME, **STATE))
+            self.reply(404, {"error": "not found"})
+        def do_POST(self):
+            if self.path == "/admin":
+                b = self.body()
+                with LOCK:
+                    if b.get("mode") in ("ok", "fail", "slow"):
+                        STATE["mode"] = b["mode"]
+                    if "delay" in b:
+                        STATE["delay"] = float(b["delay"])
+                    if b.get("reset"):
+                        STATE["calls"] = 0
+                return self.reply(200, dict(name=NAME, **STATE))
+            if not self.path.endswith("/chat/completions"):
+                return self.reply(404, {"error": "not found"})
+            req = self.body()
+            with LOCK:
+                STATE["calls"] += 1
+                mode, delay = STATE["mode"], STATE["delay"]
+            if mode == "fail":
+                return self.reply(500, {"error": {"message": NAME + " is down", "type": "server_error"}})
+            if mode == "slow":
+                time.sleep(delay)
+            self.reply(200, {"id": "mock", "object": "chat.completion", "created": int(time.time()),
+                             "model": req.get("model", NAME),
+                             "choices": [{"index": 0, "finish_reason": "stop",
+                                          "message": {"role": "assistant", "content": "served by " + NAME}}],
+                             "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}})
+
+    ThreadingHTTPServer(("0.0.0.0", 8000), H).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: provider-a
+  namespace: agentgateway-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: provider-a}
+  template:
+    metadata:
+      labels: {app: provider-a}
+    spec:
+      containers:
+      - name: mock
+        image: python:3.12-alpine
+        command: [python3, -u, /app/server.py]
+        env: [{name: NAME, value: provider-a}]
+        ports: [{containerPort: 8000}]
+        readinessProbe: {tcpSocket: {port: 8000}, periodSeconds: 3}
+        volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: health-mock}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: provider-a, namespace: agentgateway-system}
+spec:
+  selector: {app: provider-a}
+  ports: [{port: 8000, targetPort: 8000}]

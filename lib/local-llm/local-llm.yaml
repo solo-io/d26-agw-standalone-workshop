@@ -1,0 +1,123 @@
+# Lab 4.1: a self-contained LLM inside the cluster, next to OpenAI. It stands in for D26's approved
+# private model. It is an OpenAI-compatible mock that answers by scenario: a workshop fixture, not a product
+# component and not a real model.
+#
+#   kubectl apply -f lib/local-llm/local-llm.yaml
+#
+# POST /v1/chat/completions
+#   stream true                           an SSE note on billing disputes, one word per frame, with an example
+#                                         card number at a fixed offset
+#   last message asks "test card number"  a short answer that carries the card number
+#   anything else                         the reply quotes the last user message exactly as the model received it
+# POST /admin {"reset": true}            zero the call counter
+# GET  /admin                            {"calls", "last"}: calls since the last reset, last is the last body received
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: local-llm
+  namespace: agentgateway-system
+data:
+  server.py: |
+    import json, re, threading, time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    MODEL = "d26-local"
+    STATE = {"calls": 0, "last": None}
+    LOCK = threading.Lock()
+
+    # The streamed answer: a note to a care agent on billing disputes. The example card number starts at
+    # byte 1,519, inside the gateway's second guard window, so the window that holds it is checked whole.
+    def note():
+        head = ("Note for the D26 care agent on handling a billing dispute. "
+                "Confirm the charge, the date and the package before you offer a credit. ")
+        filler = "".join(f"Step {i:03d}: review the statement line, confirm it with the caller, and record the outcome. "
+                         for i in range(1, 99))
+        body = (head + filler)[:1504] + " Example card: 4111 1111 1111 1111. "
+        tail = "".join(f"Step {i:03d}: confirm the credit appears on the next bill. " for i in range(1, 15))
+        return body + tail + "End of note."
+
+    def answer(text):
+        if "test card number" in text.lower():
+            return "The standard Visa test card number is 4111 1111 1111 1111."
+        return "Received: " + text
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *a): pass
+        def reply(self, code, obj):
+            data = json.dumps(obj).encode()
+            self.send_response(code); self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        def body(self):
+            n = int(self.headers.get("content-length", 0))
+            return json.loads(self.rfile.read(n) or b"{}")
+        def do_GET(self):
+            if self.path == "/admin":
+                with LOCK:
+                    return self.reply(200, dict(STATE))
+            self.reply(404, {"error": "not found"})
+        def do_POST(self):
+            if self.path == "/admin":
+                b = self.body()
+                with LOCK:
+                    if b.get("reset"):
+                        STATE["calls"], STATE["last"] = 0, None
+                    return self.reply(200, dict(STATE))
+            if not self.path.endswith("/chat/completions"):
+                return self.reply(404, {"error": "not found"})
+            req = self.body()
+            with LOCK:
+                STATE["calls"] += 1
+                STATE["last"] = req
+            if not req.get("stream"):
+                return self.reply(200, {"id": "l1", "object": "chat.completion", "created": int(time.time()), "model": MODEL,
+                    "choices": [{"index": 0, "finish_reason": "stop",
+                                 "message": {"role": "assistant", "content": answer(req["messages"][-1]["content"])}}],
+                    "usage": {"prompt_tokens": 60, "completion_tokens": 40, "total_tokens": 100}})
+            self.send_response(200); self.send_header("content-type", "text/event-stream")
+            self.send_header("transfer-encoding", "chunked"); self.end_headers()
+            def send(obj):
+                data = ("data: " + (obj if isinstance(obj, str) else json.dumps(obj)) + "\n\n").encode()
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data)); self.wfile.flush()
+            chunk = lambda d, f=None: {"id": "l1", "object": "chat.completion.chunk", "model": MODEL,
+                                       "choices": [{"index": 0, "delta": d, "finish_reason": f}]}
+            try:
+                send(chunk({"role": "assistant"}))
+                for w in re.findall(r"\S+\s*", note()):
+                    send(chunk({"content": w})); time.sleep(0.004)
+                send({**chunk({}, "stop"), "usage": {"prompt_tokens": 96, "completion_tokens": 410, "total_tokens": 506}})
+                send("[DONE]")
+                self.wfile.write(b"0\r\n\r\n"); self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    ThreadingHTTPServer(("0.0.0.0", 8000), H).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: local-llm
+  namespace: agentgateway-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: local-llm}
+  template:
+    metadata:
+      labels: {app: local-llm}
+    spec:
+      containers:
+      - name: mock
+        image: python:3.12-alpine
+        command: [python3, -u, /app/server.py]
+        ports: [{containerPort: 8000}]
+        readinessProbe: {tcpSocket: {port: 8000}, periodSeconds: 3}
+        volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: local-llm}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: local-llm, namespace: agentgateway-system}
+spec:
+  selector: {app: local-llm}
+  ports: [{port: 8000, targetPort: 8000}]
