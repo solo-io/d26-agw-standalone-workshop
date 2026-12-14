@@ -669,6 +669,8 @@ last_has 'deleted successfully'
 
 The install above is built for the workshop. Two parts of it are stand-ins that you replace when the gateway stays in service: the test PostgreSQL from Step 4, and Keycloak from Step 5.
 
+The last option, [Lower the gateway pod's MTU](#lower-the-gateway-pods-mtu), is a network fix that you need only when a path to a provider drops large packets.
+
 ### Use Amazon RDS for PostgreSQL
 
 The gateway works with any PostgreSQL that it can reach, including Amazon RDS for PostgreSQL. RDS then holds the runtime configuration, the request logs and the budget usage, with backups and failover managed by AWS.
@@ -801,6 +803,64 @@ This example assumes Entra ID v2.0 access tokens. The workshop's test tokens alr
    Check that `ver` is `2.0`, `iss` and `aud` match the `jwtAuth` values, `azp` is the caller's client ID, and `roles` holds the app role you assigned.
 
 For MCP clients that sign users in through the gateway, see the [Microsoft Entra ID](https://docs.solo.io/agentgateway/standalone/latest/integrations/auth/entra/) guide. Its `entra` provider handles the OAuth steps that Entra does differently from the MCP specification.
+
+### Lower the gateway pod's MTU
+
+Use this when a provider's TLS connection from the gateway hangs. Some network paths drop packets of the standard size (1500 bytes) and don't send back the message that tells the sender to use smaller packets. The connection starts, but the provider's first large reply, its certificate, never arrives. In `curl -v` from the gateway pod, the output stops after `Client hello`.
+
+An init container sets the pod's network interface to an MTU of 1200 before the gateway starts. The gateway then announces a smaller TCP segment size, so the provider sends smaller packets. The setting is part of the Deployment, so every gateway pod gets it, including pods that restart or are rescheduled. It covers only the gateway pods. To fix the path for every workload, lower the MTU in your cluster's network plugin instead.
+
+The init container runs as root with the `NET_ADMIN` capability, and only while the pod starts. If the `agentgateway-system` namespace enforces the Pod Security `baseline` or `restricted` level, the pod is refused, because those levels do not allow `NET_ADMIN`.
+
+```bash
+helm upgrade enterprise-agentgateway-standalone \
+  oci://us-docker.pkg.dev/solo-public/enterprise-agentgateway/charts/enterprise-agentgateway-standalone \
+  --namespace agentgateway-system \
+  --version v2026.12.0 \
+  --reuse-values \
+  -f - <<'EOF'
+extraInitContainers:
+- name: set-mtu
+  image: busybox:1.37
+  command: ["sh", "-c"]
+  args:
+  - |
+    set -e
+    dev=$(ip route show default | awk '{print $5; exit}')
+    ip link set dev "$dev" mtu 1200
+    echo "$dev mtu $(cat /sys/class/net/$dev/mtu)"
+  securityContext:
+    runAsUser: 0
+    runAsNonRoot: false
+    capabilities:
+      add: ["NET_ADMIN"]
+EOF
+kubectl rollout status -n agentgateway-system deploy/enterprise-agentgateway-standalone --timeout=180s
+```
+
+For a new install, add the same `extraInitContainers` block to the Step 6 values instead.
+
+Check that every gateway pod has the new MTU:
+
+```bash
+for p in $(kubectl get pods -n agentgateway-system -l app.kubernetes.io/name=enterprise-agentgateway-standalone -o name); do
+  echo "$p: $(kubectl logs -n agentgateway-system $p -c set-mtu)"
+done
+```
+
+<!-- test
+last_has 'mtu 1200'
+last_lacks 'mtu 1500'
+-->
+
+Expected output (pod names vary):
+
+```text
+pod/enterprise-agentgateway-standalone-6d9f8c7b5-2xkqp: eth0 mtu 1200
+pod/enterprise-agentgateway-standalone-6d9f8c7b5-q8vzn: eth0 mtu 1200
+```
+
+To remove it, run the same `helm upgrade` with `extraInitContainers: []`.
 
 ## Troubleshooting
 
